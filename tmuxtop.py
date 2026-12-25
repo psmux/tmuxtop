@@ -8,6 +8,7 @@ import os
 from collections import defaultdict, deque
 import argparse
 import shlex
+import re
 
 SHELLS = ('bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'csh', 'tcsh')
 
@@ -68,16 +69,28 @@ def tmux_arg(value, is_format=False):
         value = value[:-1] + '\\;'
     return shlex.quote(value)
 
-def get_pane_path(session, window_index, pane_index):
-    return subprocess.run(
-        ["tmux", "display-message", "-p", "-t", f"={session}:{window_index}.{pane_index}", "#{pane_current_path}"],
+def get_pane_details():
+    """What backup needs to know about each pane, keyed by the pane's process id."""
+    # The path goes last because it may contain ':'.
+    output = subprocess.run(
+        ["tmux", "list-panes", "-a", "-F", "#{pane_pid}:#{pane_current_path}"],
         capture_output=True, text=True
-    ).stdout.rstrip('\n')
+    ).stdout
 
-def session_script(session, windows, skip_pid=None):
+    details = {}
+    for line in output.splitlines():
+        pid, _, path = line.partition(':')
+        details[pid] = {'path': path}
+    return details
+
+def session_script(session, windows, details, skip_pid=None):
     """Shell commands that recreate one session, unless it already exists."""
+    # tmux 3.3a stores "\\" as "\\\\" and "$name" as "\\$name", and would escape
+    # them a second time, so create the session with the escaping undone.
+    typed_name = re.sub(r'\\([\\$])', r'\1', session)
     lines = [
-        f"if tmux has-session -t {tmux_arg('=' + session)} 2>/dev/null; then",
+        # Compare whole names: tmux reads a target starting with "$" as an id.
+        f"if tmux -u list-sessions -F '#{{session_name}}' 2>/dev/null | grep -Fxq -- {shlex.quote(session)}; then",
         f"echo {shlex.quote(f'Skipping session {session}: it already exists')} >&2",
         "else",
         "(",
@@ -86,17 +99,17 @@ def session_script(session, windows, skip_pid=None):
 
     for window_number, (window_key, panes) in enumerate(windows.items()):
         window_index, window_name = window_key.split(':', 1)
-        target = tmux_arg(f"={session}:{window_index}")
+        target = f'"$session:{window_index}"'
 
         for pane_number, (pane_index, pid) in enumerate(panes):
             if window_number == 0 and pane_number == 0:
-                create = f"tmux new-session -d -s {tmux_arg(session, True)} -n {tmux_arg(window_name, True)}"
+                create = f"tmux new-session -d -s {tmux_arg(typed_name, True)} -n {tmux_arg(window_name, True)}"
             elif pane_number == 0:
                 create = f"tmux new-window -d -t {target} -n {tmux_arg(window_name, True)}"
             else:
                 create = 'tmux split-window -d -t "$pane"'
 
-            path = get_pane_path(session, window_index, pane_index)
+            path = details.get(pid, {}).get('path')
             if path:
                 create += f" -c {tmux_arg(path, True)}"
 
@@ -104,6 +117,10 @@ def session_script(session, windows, skip_pid=None):
             lines.append(f"pane=$({create} -P -F '#{{pane_id}}')")
 
             if window_number == 0 and pane_number == 0:
+                lines.append('session=$(tmux display-message -p -t "$pane" \'#{session_id}\')')
+                if typed_name != session:
+                    # A tmux that does not escape names needs the stored one.
+                    lines.append(f'[ "$(tmux -u display-message -p -t "$pane" \'#{{session_name}}\')" = {shlex.quote(session)} ] || tmux rename-session -t "$session" -- {tmux_arg(session, True)}')
                 # The first window lands on base-index, which may differ.
                 lines.append(f'[ "$(tmux display-message -p -t "$pane" \'#{{window_index}}\')" = {window_index} ] || tmux move-window -d -s "$pane" -t {target}')
             if pane_number > 0:
@@ -300,8 +317,9 @@ class TmuxTop:
             f.write("# Tmux session backup created by TmuxTop\n\n")
             f.write("status=0\n\n")
 
+            details = get_pane_details()
             for session_name, windows in sessions.items():
-                f.write(session_script(session_name, windows, skip_pid))
+                f.write(session_script(session_name, windows, details, skip_pid))
 
             f.write("exit $status\n")
 

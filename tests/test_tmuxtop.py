@@ -18,6 +18,8 @@ sys.path.insert(0, ROOT)
 
 import tmuxtop  # noqa: E402
 
+# Run the suite with another pane shell, e.g. TMUXTOP_TEST_SHELL=/usr/bin/zsh.
+PANE_SHELL = os.environ.get("TMUXTOP_TEST_SHELL", "/bin/bash")
 PANES = "#{session_name}|#{window_index}|#{window_name}|#{pane_index}|#{pane_current_path}|#{pane_pid}"
 
 
@@ -57,9 +59,11 @@ class BackupRestoreTest(unittest.TestCase):
         os.environ.pop("TMUX", None)
         os.environ.update(HOME=self.tmp, TMUX_TMPDIR=self.tmp)
         with open(os.path.join(self.tmp, ".tmux.conf"), "w") as conf:
-            conf.write("set -g default-shell /bin/bash\n"
+            conf.write(f"set -g default-shell {PANE_SHELL}\n"
                        "set -g base-index 1\n"
                        "setw -g pane-base-index 1\n")
+        # Without a .zshrc, a new zsh asks setup questions.
+        open(os.path.join(self.tmp, ".zshrc"), "w").close()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(subprocess.run, ["tmux", "kill-server"], capture_output=True)
 
@@ -126,6 +130,30 @@ class BackupRestoreTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(tmux("capture-pane", "-p", "-t", "live"), screen)
         self.assertIn("left alone", output)
+
+    def test_session_names_tmux_treats_specially(self):
+        for number, name in enumerate(["$1", "$HOME", "back\\slash"]):
+            tmux("new-session", "-d", "-s", name, "-c", self.folder(f"odd{number}"))
+            tmux("new-window", "-d", "-c", self.folder(f"odd{number}b"), "-t",
+                 tmux("list-sessions", "-F", "#{session_id}").split()[-1] + ":")
+        time.sleep(1)
+        before = snapshot()
+        self.assertEqual(len(before), 6)
+
+        self.run_script("--backup")
+        tmux("kill-server")
+        time.sleep(0.5)
+        # A session whose id is "$1" must not be mistaken for the one named "$1".
+        tmux("new-session", "-d", "-s", "first")
+        tmux("new-session", "-d", "-s", "bystander")
+        tmux("kill-session", "-t", "first")
+        self.run_script("--restore")
+        time.sleep(1)
+
+        restored = [pane for pane in snapshot() if not pane[0].startswith("bystander|")]
+        self.assertEqual(restored, before)
+        self.assertEqual(len(snapshot()), 7)
+        self.assertIn("3 already running", self.run_script("--restore"))
 
     def test_window_name_with_colon(self):
         tmux("new-session", "-d", "-s", "work", "-n", "api:dev")
