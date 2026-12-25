@@ -155,6 +155,29 @@ class BackupRestoreTest(unittest.TestCase):
         self.assertEqual(len(snapshot()), 7)
         self.assertIn("3 already running", self.run_script("--restore"))
 
+    def test_layout_and_active_panes(self):
+        geometry = ("#{window_index}|#{pane_index}|#{pane_left},#{pane_top},#{pane_width}x#{pane_height}"
+                    "|#{window_active}|#{pane_active}")
+        tmux("new-session", "-d", "-s", "dev", "-x", "200", "-y", "50")
+        tmux("split-window", "-d", "-h", "-l", "60", "-t", "dev:1.1")
+        tmux("split-window", "-d", "-v", "-l", "10", "-t", "dev:1.2")
+        tmux("select-pane", "-t", "dev:1.2")
+        tmux("new-window", "-d", "-t", "dev:2")
+        for _ in range(2):
+            tmux("split-window", "-d", "-v", "-t", "dev:2.1")
+        tmux("select-layout", "-t", "dev:2", "main-horizontal")
+        tmux("select-pane", "-t", "dev:2.3")
+        tmux("new-window", "-d", "-t", "dev:3")
+        tmux("select-window", "-t", "dev:2")
+        time.sleep(0.5)
+        before = tmux("list-panes", "-a", "-F", geometry)
+
+        self.run_script("--backup")
+        tmux("kill-server")
+        self.run_script("--restore")
+
+        self.assertEqual(tmux("list-panes", "-a", "-F", geometry), before)
+
     def test_window_name_with_colon(self):
         tmux("new-session", "-d", "-s", "work", "-n", "api:dev")
         self.assertEqual(list(tmuxtop.get_tmux_info()["work"]), ["1:api:dev"])

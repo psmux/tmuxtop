@@ -72,15 +72,17 @@ def tmux_arg(value, is_format=False):
 def get_pane_details():
     """What backup needs to know about each pane, keyed by the pane's process id."""
     # The path goes last because it may contain ':'.
+    fields = ["pane_pid", "window_width", "window_height", "window_active", "pane_active", "window_layout", "pane_current_path"]
     output = subprocess.run(
-        ["tmux", "list-panes", "-a", "-F", "#{pane_pid}:#{pane_current_path}"],
+        ["tmux", "list-panes", "-a", "-F", ":".join(f"#{{{field}}}" for field in fields)],
         capture_output=True, text=True
     ).stdout
 
     details = {}
     for line in output.splitlines():
-        pid, _, path = line.partition(':')
-        details[pid] = {'path': path}
+        parts = line.split(':', len(fields) - 1)
+        if len(parts) == len(fields):
+            details[parts[0]] = dict(zip(fields, parts))
     return details
 
 def session_script(session, windows, details, skip_pid=None):
@@ -96,6 +98,7 @@ def session_script(session, windows, details, skip_pid=None):
         "(",
         "set -e",
     ]
+    select_window = False
 
     for window_number, (window_key, panes) in enumerate(windows.items()):
         window_index, window_name = window_key.split(':', 1)
@@ -109,9 +112,13 @@ def session_script(session, windows, details, skip_pid=None):
             else:
                 create = 'tmux split-window -d -t "$pane"'
 
-            path = details.get(pid, {}).get('path')
+            info = details.get(pid, {})
+            path = info.get('pane_current_path')
             if path:
                 create += f" -c {tmux_arg(path, True)}"
+            if window_number == 0 and pane_number == 0 and info:
+                # Detached sessions are 80x24 unless told otherwise.
+                create += f" -x {info['window_width']} -y {info['window_height']}"
 
             # Target new panes by id, so base-index settings do not matter.
             lines.append(f"pane=$({create} -P -F '#{{pane_id}}')")
@@ -126,12 +133,25 @@ def session_script(session, windows, details, skip_pid=None):
             if pane_number > 0:
                 # Keep room for the next split.
                 lines.append('tmux select-layout -t "$pane" tiled >/dev/null')
+            if info.get('pane_active') == '1':
+                if len(panes) > 1:
+                    lines.append('active=$pane')
+                if len(windows) > 1 and info['window_active'] == '1':
+                    lines.append('current=$pane')
+                    select_window = True
 
             argv = get_actual_command(pid, skip_pid)
             if argv:
                 lines.append(f'tmux send-keys -t "$pane" -l -- {tmux_arg(shlex.join(argv))}')
                 lines.append('tmux send-keys -t "$pane" Enter')
 
+        if len(panes) > 1 and info:
+            # If tmux rejects the saved layout, the panes stay tiled.
+            lines.append(f'tmux select-layout -t "$pane" {shlex.quote(info["window_layout"])} >/dev/null 2>&1 || true')
+            lines.append('tmux select-pane -t "$active"')
+
+    if select_window:
+        lines.append('tmux select-window -t "$current"')
     lines += [")", "[ $? -eq 0 ] || status=1", "fi", ""]
     return "\n".join(lines) + "\n"
 
