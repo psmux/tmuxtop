@@ -12,13 +12,14 @@ import shlex
 def get_tmux_info():
     sessions = defaultdict(lambda: defaultdict(list))
     try:
+        # The window name goes last because it may contain ':'.
         tmux_output = subprocess.run(
-            ["tmux", "list-panes", "-a", "-F", "#{session_name}:#{window_index}:#{window_name}:#{pane_index}:#{pane_pid}"],
+            ["tmux", "list-panes", "-a", "-F", "#{session_name}:#{window_index}:#{pane_index}:#{pane_pid}:#{window_name}"],
             capture_output=True, text=True, check=True
-        ).stdout.strip().split('\n')
+        ).stdout
 
-        for line in tmux_output:
-            session, window_index, window_name, pane_index, pane_pid = line.split(':')
+        for line in tmux_output.splitlines():
+            session, window_index, pane_index, pane_pid, window_name = line.split(':', 4)
             sessions[session][f"{window_index}:{window_name}"].append((pane_index, pane_pid))
 
     except subprocess.CalledProcessError:
