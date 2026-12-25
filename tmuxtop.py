@@ -120,6 +120,13 @@ def get_pane_job(pane_pid, processes, skip_pid=None):
             pass
     return commands, folder
 
+def shell_quote(argument):
+    """Quote an argument for typing at a shell prompt."""
+    if argument.startswith('='):
+        # zsh would replace a leading '=' with the path of a command.
+        return "'" + argument.replace("'", "'\"'\"'") + "'"
+    return shlex.quote(argument)
+
 def tmux_arg(value, is_format=False):
     """Quote a value so that both the shell and tmux take it literally."""
     if is_format:
@@ -203,7 +210,9 @@ def session_script(session, windows, details, processes, skip_pid=None):
                     select_window = True
 
             if commands:
-                typed = ' | '.join(shlex.join(argv) for argv in commands)
+                typed = ' | '.join(' '.join(map(shell_quote, argv)) for argv in commands)
+                # A typed tab would trigger completion; Ctrl-V makes it plain text.
+                typed = typed.replace('\t', '\x16\t')
                 lines.append(f'tmux send-keys -t "$pane" -l -- {tmux_arg(typed)}')
                 lines.append('tmux send-keys -t "$pane" Enter')
 

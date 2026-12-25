@@ -184,6 +184,23 @@ class BackupRestoreTest(unittest.TestCase):
         with mock.patch.object(tmuxtop.psutil, "Process", fake):
             self.assertEqual(tmuxtop.read_command(1), ["npm", "run", "dev"])
 
+    def test_tabs_and_leading_equals_sign(self):
+        tmux("new-session", "-d", "-s", "q", "-c", self.tmp)
+        time.sleep(0.5)
+        command = sleeper("a\tb \\ 'c'", "=ls")
+        typed = shlex.join(command).replace("\t", "\x16\t").replace("=ls", "'=ls'")
+        tmux("send-keys", "-t", "q", "-l", "--", typed)
+        tmux("send-keys", "-t", "q", "Enter")
+        time.sleep(1)
+        before = snapshot()
+        self.assertIn(command, before[0][1])
+
+        self.run_script("--backup")
+        tmux("kill-server")
+        self.run_script("--restore")
+
+        self.assertEqual(wait_for(before), before)
+
     def test_session_names_tmux_treats_specially(self):
         for number, name in enumerate(["$1", "$HOME", "back\\slash"]):
             tmux("new-session", "-d", "-s", name, "-c", self.folder(f"odd{number}"))
