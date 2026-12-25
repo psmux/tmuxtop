@@ -59,6 +59,67 @@ def get_actual_command(pid, skip_pid=None):
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return None
 
+def get_process_table():
+    """Parent, process group and the terminal's foreground group, for every process."""
+    try:
+        output = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,tpgid="],
+            capture_output=True, text=True, check=True
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+
+    table = {}
+    for line in output.splitlines():
+        pid, ppid, pgid, tpgid = map(int, line.split())
+        table[pid] = (ppid, pgid, tpgid)
+    return table
+
+def read_command(pid):
+    try:
+        argv = psutil.Process(pid).cmdline()
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return []
+
+    # A program that renamed itself (npm does) reports the whole line as one
+    # string, sometimes followed by empty ones.
+    if argv and ' ' in argv[0] and not any(argv[1:]) and not os.path.exists(argv[0]):
+        return argv[0].split()
+    return argv
+
+def get_pane_job(pane_pid, processes, skip_pid=None):
+    """What to type to restart the pane's foreground job.
+
+    Returns (commands, folder). Several commands form a pipeline. The folder is
+    that of the shell which started the job, or None to use the pane's."""
+    pane_pid = int(pane_pid)
+    if pane_pid not in processes:
+        # No process list from ps: fall back to the newest descendant.
+        argv = get_actual_command(pane_pid, skip_pid)
+        return ([argv] if argv else []), None
+
+    foreground = processes[pane_pid][2]
+    members = {pid for pid, (_, group, _) in processes.items() if group == foreground}
+    if skip_pid in members:
+        return [], None
+
+    # What the shell started, not the helpers those programs started in turn.
+    started = sorted(pid for pid in members if processes[pid][0] not in members)
+    commands = [read_command(pid) for pid in started]
+    # An idle shell here is a prompt, a loop or a subshell: nothing to retype.
+    if not commands or not all(argv and not is_idle_shell(argv) for argv in commands):
+        return [], None
+
+    folder = None
+    parent = processes[started[0]][0]
+    if started[0] != pane_pid and is_idle_shell(read_command(parent) or ['?']):
+        # A script may have changed folder; start it where it was started.
+        try:
+            folder = psutil.Process(parent).cwd()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return commands, folder
+
 def tmux_arg(value, is_format=False):
     """Quote a value so that both the shell and tmux take it literally."""
     if is_format:
@@ -85,7 +146,7 @@ def get_pane_details():
             details[parts[0]] = dict(zip(fields, parts))
     return details
 
-def session_script(session, windows, details, skip_pid=None):
+def session_script(session, windows, details, processes, skip_pid=None):
     """Shell commands that recreate one session, unless it already exists."""
     # tmux 3.3a stores "\\" as "\\\\" and "$name" as "\\$name", and would escape
     # them a second time, so create the session with the escaping undone.
@@ -113,7 +174,8 @@ def session_script(session, windows, details, skip_pid=None):
                 create = 'tmux split-window -d -t "$pane"'
 
             info = details.get(pid, {})
-            path = info.get('pane_current_path')
+            commands, folder = get_pane_job(pid, processes, skip_pid)
+            path = folder or info.get('pane_current_path')
             if path:
                 create += f" -c {tmux_arg(path, True)}"
             if window_number == 0 and pane_number == 0 and info:
@@ -140,9 +202,9 @@ def session_script(session, windows, details, skip_pid=None):
                     lines.append('current=$pane')
                     select_window = True
 
-            argv = get_actual_command(pid, skip_pid)
-            if argv:
-                lines.append(f'tmux send-keys -t "$pane" -l -- {tmux_arg(shlex.join(argv))}')
+            if commands:
+                typed = ' | '.join(shlex.join(argv) for argv in commands)
+                lines.append(f'tmux send-keys -t "$pane" -l -- {tmux_arg(typed)}')
                 lines.append('tmux send-keys -t "$pane" Enter')
 
         if len(panes) > 1 and info:
@@ -338,8 +400,9 @@ class TmuxTop:
             f.write("status=0\n\n")
 
             details = get_pane_details()
+            processes = get_process_table()
             for session_name, windows in sessions.items():
-                f.write(session_script(session_name, windows, details, skip_pid))
+                f.write(session_script(session_name, windows, details, processes, skip_pid))
 
             f.write("exit $status\n")
 

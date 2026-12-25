@@ -11,10 +11,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "tmuxtop.py")
 sys.path.insert(0, ROOT)
+
+import psutil  # noqa: E402
 
 import tmuxtop  # noqa: E402
 
@@ -32,7 +35,8 @@ def snapshot():
     panes = []
     for line in tmux("list-panes", "-a", "-F", PANES).splitlines():
         place, pid = line.rsplit("|", 1)
-        panes.append((place, tmuxtop.get_actual_command(pid)))
+        children = psutil.Process(int(pid)).children(recursive=True)
+        panes.append((place, sorted(child.cmdline() for child in children)))
     return sorted(panes, key=lambda pane: pane[0])
 
 
@@ -102,7 +106,7 @@ class BackupRestoreTest(unittest.TestCase):
         places = "\n".join(place for place, _ in before)
         self.assertIn(f"work|3|api:dev|1|{spaced}", places)
         self.assertIn("work|5|c# notes;|1|", places)
-        self.assertEqual(sum(1 for _, command in before if command), 2)
+        self.assertEqual(sum(1 for _, commands in before if commands), 2)
 
         self.run_script("--backup")
         tmux("kill-server")
@@ -130,6 +134,55 @@ class BackupRestoreTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(tmux("capture-pane", "-p", "-t", "live"), screen)
         self.assertIn("left alone", output)
+
+    def typed_lines(self):
+        """The commands the backup script would type."""
+        return [shlex.split(line)[-1] for line in self.backup_text().splitlines()
+                if line.startswith("tmux send-keys") and " -l " in line]
+
+    def test_scripts_pipelines_and_nested_shells(self):
+        work = self.folder("work")
+        with open(os.path.join(work, "serve.sh"), "w") as script:
+            script.write("#!/bin/bash\ncd /\nsleep 61\necho done\n")
+        os.chmod(os.path.join(work, "serve.sh"), 0o755)
+        for name, typed in [("script", "./serve.sh"), ("pipe", "sleep 62 | cat"),
+                            ("nested", "bash --norc"), ("loop", "(cd /; sleep 63; echo)")]:
+            tmux("new-session", "-d", "-s", name, "-c", work)
+            time.sleep(0.5)
+            tmux("send-keys", "-t", name, "-l", "--", typed)
+            tmux("send-keys", "-t", name, "Enter")
+        time.sleep(1)
+        tmux("send-keys", "-t", "nested", "-l", "--", "sleep 64")
+        tmux("send-keys", "-t", "nested", "Enter")
+        time.sleep(1)
+        before = dict(snapshot())
+
+        self.run_script("--backup")
+        self.assertEqual(sorted(self.typed_lines()),
+                         ["/bin/bash ./serve.sh", "sleep 62 | cat", "sleep 64"])
+        tmux("kill-server")
+        self.run_script("--restore")
+        time.sleep(1.5)
+
+        after = dict(snapshot())
+        for place in before:
+            if place.startswith(("script|", "pipe|")):
+                self.assertEqual(after.get(place), before[place])
+
+    def test_background_job_is_not_brought_to_the_front(self):
+        tmux("new-session", "-d", "-s", "back")
+        time.sleep(0.5)
+        tmux("send-keys", "-t", "back", "-l", "--", "sleep 65 &")
+        tmux("send-keys", "-t", "back", "Enter")
+        time.sleep(1)
+        self.run_script("--backup")
+        self.assertEqual(self.typed_lines(), [])
+
+    def test_retitled_program_is_split_into_words(self):
+        fake = mock.Mock()
+        fake.return_value.cmdline.return_value = ["npm run dev", "", ""]
+        with mock.patch.object(tmuxtop.psutil, "Process", fake):
+            self.assertEqual(tmuxtop.read_command(1), ["npm", "run", "dev"])
 
     def test_session_names_tmux_treats_specially(self):
         for number, name in enumerate(["$1", "$HOME", "back\\slash"]):
