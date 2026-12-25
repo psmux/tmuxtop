@@ -1,7 +1,7 @@
 # Tmux Top - Summary of tmux on your pc plus the ability to backup and restore
 
 ## Overview
-TmuxTop is an advanced Tmux process monitoring tool that provides a top-like interface for managing and monitoring processes within Tmux sessions. This tool leverages a terminal user interface (TUI) to display real-time data on CPU and memory usage of processes running in Tmux panes. Additionally, TmuxTop includes features for exporting session data, and backing up and restoring Tmux sessions.
+TmuxTop is an advanced Tmux process monitoring tool that provides a top-like interface for managing and monitoring processes within Tmux sessions. This tool leverages a terminal user interface (TUI) to display real-time data on CPU and memory usage of processes running in Tmux panes. Additionally, TmuxTop includes features for backing up and restoring Tmux sessions.
 
 Screenshots
 -----------
@@ -11,7 +11,6 @@ Screenshots
 ## Features
 - **Real-time Monitoring**: View real-time CPU and memory usage for processes within Tmux panes.
 - **Session Management**: Easily navigate through Tmux sessions, windows, and panes.
-- **Export Data**: Export session and process data to a JSON file for further analysis.
 - **Backup Sessions**: Create backup scripts of your current Tmux sessions, preserving the state and commands.
 - **Restore Sessions**: Restore Tmux sessions from previously created backup scripts.
 - **Intuitive Interface**: User-friendly terminal interface with navigation and interaction using keyboard shortcuts.
@@ -33,7 +32,6 @@ Copy code
 
 ### Command Line Options
 
--   `--export`: Export session and process data to a JSON file.
 -   `--backup`: Backup current Tmux sessions to a shell script.
 -   `--restore`: Restore Tmux sessions from the latest backup script.
 
@@ -42,7 +40,6 @@ Copy code
 While running TmuxTop, use the following keys to interact with the interface:
 
 -   **q**: Quit the application.
--   **e**: Export session data to `tmuxtop_export.json`.
 -   **b**: Backup current Tmux sessions.
 -   **r**: Restore Tmux sessions from the latest backup script.
 -   **Up/Down Arrow Keys**: Scroll through the list of processes and sessions.
@@ -59,14 +56,6 @@ sh
 Copy code
 
 `python tmuxtop.py`
-
-### Export Session Data
-
-sh
-
-Copy code
-
-`python tmuxtop.py --export`
 
 ### Backup Sessions
 
@@ -96,10 +85,6 @@ TmuxTop provides real-time monitoring of processes within Tmux panes. It display
 ### Session and Window Navigation
 
 TmuxTop organizes processes by Tmux sessions and windows, making it easy to navigate and view detailed information about each pane. This hierarchical view helps in managing complex setups with multiple sessions and windows efficiently.
-
-### Exporting Data
-
-The export feature allows you to save the current state of Tmux sessions and processes to a JSON file. This can be useful for later analysis or reporting. Simply press 'e' while running TmuxTop or use the `--export` option when starting the script.
 
 ### Backing Up and Restoring Sessions
 
