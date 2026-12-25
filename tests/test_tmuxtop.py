@@ -1,26 +1,54 @@
-"""Tests against a private tmux server.
+"""End-to-end backup and restore tests against a private tmux server.
 
 Run with: python3 -m unittest discover -s tests
 """
+import glob
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "tmuxtop.py")
 sys.path.insert(0, ROOT)
 
 import tmuxtop  # noqa: E402
+
+PANES = "#{session_name}|#{window_index}|#{window_name}|#{pane_index}|#{pane_current_path}|#{pane_pid}"
 
 
 def tmux(*args):
     return subprocess.run(["tmux", *args], capture_output=True, text=True, check=True).stdout
 
 
+def snapshot():
+    """Every pane with its place, folder and running command."""
+    panes = []
+    for line in tmux("list-panes", "-a", "-F", PANES).splitlines():
+        place, pid = line.rsplit("|", 1)
+        panes.append((place, tmuxtop.get_actual_command(pid)))
+    return sorted(panes, key=lambda pane: pane[0])
+
+
+def wait_for(expected):
+    deadline = time.time() + 15
+    while True:
+        actual = snapshot()
+        if actual == expected or time.time() > deadline:
+            return actual
+        time.sleep(0.2)
+
+
+def sleeper(*arguments):
+    return [sys.executable, "-c", "import time; time.sleep(600)", *arguments]
+
+
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
-class TmuxTopTest(unittest.TestCase):
+class BackupRestoreTest(unittest.TestCase):
     def setUp(self):
         # A short path: tmux sockets have a small length limit.
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="tt", dir="/tmp"))
@@ -35,9 +63,77 @@ class TmuxTopTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.addCleanup(subprocess.run, ["tmux", "kill-server"], capture_output=True)
 
+    def folder(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def run_script(self, flag):
+        return subprocess.run([sys.executable, SCRIPT, flag], cwd=self.tmp,
+                              capture_output=True, text=True, check=True).stdout
+
+    def backup_text(self):
+        with open(glob.glob(os.path.join(self.tmp, "tmux_backup_*.sh"))[0]) as backup:
+            return backup.read()
+
+    def start(self, target, command):
+        tmux("send-keys", "-t", target, "-l", "--", shlex.join(command))
+        tmux("send-keys", "-t", target, "Enter")
+
+    def test_round_trip(self):
+        spaced = self.folder("my project's #1;")
+        tmux("new-session", "-d", "-s", "work", "-n", "api:dev", "-c", spaced.replace("#", "##")[:-1] + "\\;")
+        # A first window that is not on base-index.
+        tmux("move-window", "-s", "work:1", "-t", "work:3")
+        tmux("new-window", "-d", "-t", "work:5", "-n", "c## notes\\;", "-c", self.tmp)
+        self.start("work:5.1", sleeper("two words", "#{pid} $HOME 'x'"))
+        tmux("new-session", "-d", "-s", "4", "-n", "many", "-c", self.tmp)
+        for number in range(2, 6):
+            tmux("split-window", "-d", "-t", "4:1", "-c", self.folder(f"pane{number}"))
+            tmux("select-layout", "-t", "4:1", "tiled")
+        self.start("4:1.3", sleeper("third"))
+        time.sleep(1)
+        before = snapshot()
+        self.assertEqual(len(before), 7)
+        places = "\n".join(place for place, _ in before)
+        self.assertIn(f"work|3|api:dev|1|{spaced}", places)
+        self.assertIn("work|5|c# notes;|1|", places)
+        self.assertEqual(sum(1 for _, command in before if command), 2)
+
+        self.run_script("--backup")
+        tmux("kill-server")
+        self.run_script("--restore")
+
+        self.assertEqual(wait_for(before), before)
+
+    def test_idle_shell_gets_no_command(self):
+        tmux("new-session", "-d", "-s", "idle")
+        time.sleep(0.5)
+        self.run_script("--backup")
+        self.assertIn("new-session", self.backup_text())
+        self.assertNotIn("send-keys", self.backup_text())
+
+    def test_restore_leaves_a_running_session_alone(self):
+        tmux("new-session", "-d", "-s", "live", "-c", self.folder("a b"))
+        time.sleep(0.5)
+        self.run_script("--backup")
+        tmux("send-keys", "-t", "live", "-l", "half-typed ")
+        time.sleep(0.5)
+        screen = tmux("capture-pane", "-p", "-t", "live")
+
+        output = self.run_script("--restore")
+
+        time.sleep(0.5)
+        self.assertEqual(tmux("capture-pane", "-p", "-t", "live"), screen)
+        self.assertIn("left alone", output)
+
     def test_window_name_with_colon(self):
         tmux("new-session", "-d", "-s", "work", "-n", "api:dev")
         self.assertEqual(list(tmuxtop.get_tmux_info()["work"]), ["1:api:dev"])
+
+    def test_no_sessions(self):
+        self.assertIn("No tmux sessions to backup", self.run_script("--backup"))
+        self.assertEqual(glob.glob(os.path.join(self.tmp, "tmux_backup_*.sh")), [])
 
 
 if __name__ == "__main__":
